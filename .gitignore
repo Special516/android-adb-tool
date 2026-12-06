@@ -5,6 +5,7 @@ shots/
 *.log
 .DS_Store
 tmp/
+adbtool-release.jks
 
 # 本地运行产生的缓存、截图、下载文件，以及不打算公开的本地资料
 .cache/
