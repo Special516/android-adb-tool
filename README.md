@@ -106,4 +106,4 @@ npm test           # Vitest，含 ADB 语义解析、应用元数据解析、UI 
 
 - `docs/` 里是开发过程中的实施记录和踩坑笔记，不打算随开源仓库发布。
 - `.android-sdk/`、`web/node_modules/`、`web/dist/`、`web/downloads/`、`.cache/` 等均为本地生成内容，已忽略。
-- 仓库尚未附带 `LICENSE`。正式开源前请选定许可证并添加对应文件。
+- 本项目采用 MIT 协议开源，详见 [LICENSE](LICENSE)。
