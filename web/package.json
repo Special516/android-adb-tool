@@ -1,0 +1,41 @@
+{
+  "name": "android-adb-tool",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "tsx server/index.ts",
+    "test": "vitest run",
+    "typecheck": "vue-tsc --noEmit",
+    "app:sync": "npm run build && cap sync android",
+    "app:apk": "npm run app:sync && cd ../android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/app": "^6.0.3",
+    "@capacitor/core": "^6.2.4",
+    "express": "^4.21.2",
+    "pinia": "^2.3.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.4",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.5",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@vue/test-utils": "^2.6.0",
+    "concurrently": "^9.1.2",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.5.34",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^3.2.7",
+    "vue-tsc": "^2.2.0"
+  }
+}

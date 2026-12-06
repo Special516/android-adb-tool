@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 src/style.css 的 panel 变量一致：手机顶栏和原生状态栏同色 -->
+    <color name="adbtool_status_bar">#151A21</color>
+    <!-- 与页面底色变量一致 -->
+    <color name="adbtool_nav_bar">#0E1116</color>
+    <!-- 启动页底色：和 Capacitor 启动图一致，居中显示时用来补四周留白 -->
+    <color name="adbtool_splash_bg">#FFFFFF</color>
+</resources>

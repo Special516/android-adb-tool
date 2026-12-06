@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ADB工具箱</string>
+    <string name="title_activity_main">ADB工具箱</string>
+    <string name="package_name">com.funtal.adbtool</string>
+    <string name="custom_url_scheme">com.funtal.adbtool</string>
+</resources>
