@@ -35,6 +35,10 @@ jobs:
         working-directory: ./web
         run: npm run build
 
+      - name: 同步 Capacitor
+        working-directory: ./web
+        run: npx cap sync android
+
       - name: 授予 Gradlew 执行权限
         working-directory: ./android
         run: chmod +x ./gradlew
