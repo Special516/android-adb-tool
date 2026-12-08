@@ -1,0 +1,106 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'  # 触发条件：推送 v 开头的 tag，如 v1.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装 Web 依赖
+        working-directory: ./web
+        run: npm ci
+
+      - name: 构建 Web 应用
+        working-directory: ./web
+        run: npm run build
+
+      - name: 授予 Gradlew 执行权限
+        working-directory: ./android
+        run: chmod +x ./gradlew
+
+      - name: 配置签名（如果提供了密钥）
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        working-directory: ./android
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          cat > local.properties << EOF
+          storeFile=release.keystore
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
+      - name: 构建 Release APK
+        working-directory: ./android
+        run: |
+          if [ -f local.properties ]; then
+            echo "使用签名配置构建"
+            ./gradlew assembleRelease --no-daemon
+          else
+            echo "构建未签名 APK"
+            ./gradlew assembleRelease --no-daemon || true
+          fi
+
+      - name: 重命名 APK
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            mv android/app/build/outputs/apk/release/app-release.apk \
+               android-adb-tool-v${VERSION}.apk
+          elif [ -f android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            mv android/app/build/outputs/apk/release/app-release-unsigned.apk \
+               android-adb-tool-v${VERSION}-unsigned.apk
+          fi
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-release
+          path: android-adb-tool-v*.apk
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: android-adb-tool-v*.apk
+          body: |
+            ## 🎉 Android ADB 工具箱 ${{ github.ref_name }}
+
+            ### 📦 下载
+            请下载下方的 APK 文件安装使用。
+
+            ### ✨ 主要功能
+            - ADB 设备管理
+            - 文件管理器
+            - Shell 命令执行
+            - 应用信息查看
+
+            ### 📝 完整更新日志
+            请查看提交记录了解详细变更。
+
+            ---
+            🤖 自动构建并发布
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
