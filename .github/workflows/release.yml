@@ -40,7 +40,9 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: 配置签名（如果提供了密钥）
-        if: ${{ secrets.KEYSTORE_BASE64 }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        if: env.KEYSTORE_BASE64 != ''
         working-directory: ./android
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
