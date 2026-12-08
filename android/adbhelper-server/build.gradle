@@ -1,0 +1,15 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.funtal.adbtool.helper'
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'com.funtal.adbtool.helper'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion 28
+        versionCode 1
+        versionName '1.0'
+    }
+}
+
+// app_process only loads the Java classes from this APK; no Activity is required.

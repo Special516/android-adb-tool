@@ -11,9 +11,32 @@ const store = useDeviceStore()
 const router = useRouter()
 onMounted(() => store.boot())
 
-/** 详情页和说明页顶部不再显示 Logo，换成返回首页的按钮 */
-const onSubPage = computed(() => ['device', 'about'].includes(String(router.currentRoute.value.name)))
-const showAboutLink = computed(() => router.currentRoute.value.name !== 'about')
+/** 详情页和说明页顶部不再显示 Logo，换成返回上一页的按钮 */
+const onSubPage = computed(() => ['device', 'files', 'shell', 'about'].includes(String(router.currentRoute.value.name)))
+// 「说明」只在首页顶栏出现；子页顶栏留给返回和状态
+const showAboutLink = computed(() => router.currentRoute.value.name === 'devices')
+
+/**
+ * KeepAlive 的 key 不能用 fullPath：手机端 serial 带冒号，首次进入是
+ * `/device/192.168.1.5%3A5555`，从文件管理返回时命名路由拼出来的是
+ * `/device/192.168.1.5:5555`，两者不同会让详情页重新挂载、丢掉应用列表缓存。
+ * 用解码后的 serial 做 key，两条路径都落到同一个缓存实例。
+ */
+const routeKey = computed(() => {
+  const route = router.currentRoute.value
+  const serial = route.params.serial
+  return serial ? `${String(route.name)}:${String(serial)}` : String(route.name)
+})
+
+/** 文件管理和 ADB 命令都是从详情页进来的，顶栏返回也回详情页，不要直接甩回首页 */
+function goBack() {
+  const route = router.currentRoute.value
+  if (route.name === 'files' || route.name === 'shell') {
+    void router.push(`/device/${encodeURIComponent(String(route.params.serial))}`)
+    return
+  }
+  void router.push('/')
+}
 
 const status = computed(() => {
   if (!store.env) return { text: '检测中…', tone: '' }
@@ -60,7 +83,7 @@ onBeforeUnmount(() => {
         <span class="logo">A</span>
         <span>ADB工具箱</span>
       </router-link>
-      <button v-else class="brand back-brand" aria-label="返回设备列表" @click="router.push('/')">
+      <button v-else class="brand back-brand" aria-label="返回上一页" @click="goBack">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <path d="M14.5 5.5 8 12l6.5 6.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -72,7 +95,11 @@ onBeforeUnmount(() => {
       </div>
     </header>
     <main class="container">
-      <router-view />
+      <router-view v-slot="{ Component }">
+        <KeepAlive>
+          <component :is="Component" :key="routeKey" />
+        </KeepAlive>
+      </router-view>
     </main>
     <ConfirmDialog />
   </div>

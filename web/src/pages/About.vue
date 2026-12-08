@@ -3,6 +3,8 @@
  * 应用内说明：写清发布范围、联网边界和备案判断，
  * 免得用户在 MIUI 看到「未查询到 ICP 备案」时误以为装到了恶意软件。
  */
+const REPO_URL = 'https://github.com/Special516/android-adb-tool'
+
 const sections = [
   {
     title: '纯本地工具，不联网',
@@ -30,6 +32,9 @@ const sections = [
       <p v-for="line in section.lines" :key="line">{{ line }}</p>
     </div>
 
-    <p class="about-foot">源码、更新记录与问题反馈都在 GitHub 仓库。</p>
+    <p class="about-foot">
+      源码、更新记录与问题反馈都在
+      <a :href="REPO_URL" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>。
+    </p>
   </section>
 </template>

@@ -1,5 +1,7 @@
+import { zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { parseAxml } from '../shared/appmeta/axml'
+import { readZipEntry, zipEntryNames } from '../shared/appmeta/zip'
 import { createArscResolver, inspectResource, scoreLocale } from '../shared/appmeta/arsc'
 import { buildAppMeta, bytesToBase64, META_LOGIC_VERSION, mimeOf, pickIconEntry } from '../shared/appmeta/meta'
 import { readStringPool, u32 } from '../shared/appmeta/string-pool'
@@ -544,7 +546,7 @@ describe('从安装包里解出应用信息', () => {
     await expect(buildAppMeta(noApk, 'com.gone')).rejects.toThrow('找不到这个应用的安装包')
 
     const device = apkDevice({})
-    await expect(buildAppMeta(device, 'com.example.demo')).rejects.toThrow('读不到 AndroidManifest.xml')
+    await expect(buildAppMeta(device, 'com.example.demo')).rejects.toThrow(/读不到 AndroidManifest\.xml|不是有效的安装包/)
   })
 
   it('资源表读不到时退回用包名当应用名，图标退回翻清单', async () => {
@@ -599,6 +601,89 @@ describe('base64', () => {
   })
 
   it('解析逻辑改了要递增版本号，电脑端的磁盘缓存靠它作废旧结果', () => {
-    expect(META_LOGIC_VERSION).toBeGreaterThanOrEqual(4)
+    expect(META_LOGIC_VERSION).toBeGreaterThanOrEqual(6)
+  })
+})
+
+// ---------- 电视：系统里没有 unzip，整包拉回来本地解 ----------
+
+describe('电视设备没有 unzip 时从本地解包', () => {
+  /** 一台 unzip 命令不存在的设备：pm path 正常，但 tail/head 能按字节取 ZIP 的任意片段 */
+  function tvDevice(bytes: Uint8Array): AdbTransport & { commands: string[] } {
+    const commands: string[] = []
+    return {
+      commands,
+      async shell(command) {
+        commands.push(command)
+        if (command.startsWith('pm path ')) return { stdout: `package:${APK}`, stderr: '', code: 0 }
+        return { stdout: '', stderr: 'unzip: not found', code: 127 }
+      },
+      async binary(command) {
+        commands.push(command)
+        const tail = /^tail -c (\d+) '.*'$/.exec(command)
+        if (tail) return bytes.subarray(Math.max(0, bytes.length - Number(tail[1])))
+        const range = /^tail -c \+(\d+) '.*' \| head -c (\d+)$/.exec(command)
+        if (range) {
+          const start = Number(range[1]) - 1
+          return bytes.subarray(start, start + Number(range[2]))
+        }
+        return new Uint8Array()
+      },
+    }
+  }
+
+  it('应用名和图标照常解析，不依赖设备上的 unzip', async () => {
+    const device = tvDevice(
+      zipSync({
+        'AndroidManifest.xml': DEMO_MANIFEST,
+        'resources.arsc': table(),
+        'res/mipmap-xxhdpi/ic_launcher.png': ICON,
+      }),
+    )
+
+    const meta = await buildAppMeta(device, 'com.example.demo')
+
+    expect(meta.label).toBe('示例应用')
+    expect(meta.icon).toBe(`data:image/png;base64,${bytesToBase64(ICON)}`)
+    expect(device.commands.some((command) => command.startsWith('tail -c '))).toBe(true)
+    // 整包不会被拉回来，ZIP 目录也只读一次
+    expect(device.commands.some((command) => command.startsWith('cat '))).toBe(false)
+    expect(device.commands.filter((command) => command === `tail -c 65558 '${APK}'`)).toHaveLength(1)
+  })
+
+  it('自适应图标也从本地文件清单挑位图', async () => {
+    const manifest = axml([
+      { name: 'manifest', attrs: [{ name: 'package', string: 'com.tv.demo' }] },
+      {
+        name: 'application',
+        attrs: [
+          { name: 'label', string: '电视应用' },
+          { name: 'icon', string: 'res/mipmap-anydpi-v26/ic_launcher.xml' },
+        ],
+      },
+    ])
+    const device = tvDevice(
+      zipSync({
+        'AndroidManifest.xml': manifest,
+        'res/mipmap-xxhdpi/ic_launcher.png': ICON,
+      }),
+    )
+
+    const meta = await buildAppMeta(device, 'com.tv.demo')
+
+    expect(meta.label).toBe('电视应用')
+    expect(meta.icon).toContain('data:image/png;base64,')
+    expect(device.commands.filter((command) => command === `tail -c 65558 '${APK}'`)).toHaveLength(1)
+  })
+
+  it('本地 ZIP 只读指定条目，条目名从中央目录拿', () => {
+    const apk = zipSync({
+      'AndroidManifest.xml': DEMO_MANIFEST,
+      'res/drawable/ic_tv.png': ICON,
+    })
+
+    expect(zipEntryNames(apk)).toContain('res/drawable/ic_tv.png')
+    expect(readZipEntry(apk, 'res/drawable/ic_tv.png')).toEqual(ICON)
+    expect(() => readZipEntry(apk, 'missing.png')).toThrow('安装包里读不到')
   })
 })

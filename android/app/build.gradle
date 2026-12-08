@@ -11,6 +11,10 @@ if (keystorePropsFile.exists()) {
 android {
     namespace "com.funtal.adbtool"
     compileSdk rootProject.ext.compileSdkVersion
+    // Java 编译目标为 17；显式统一 Kotlin 目标，避免使用 JDK 21 时 Gradle 拒绝构建。
+    kotlinOptions {
+        jvmTarget = '17'
+    }
     defaultConfig {
         applicationId "com.funtal.adbtool"
         minSdkVersion rootProject.ext.minSdkVersion

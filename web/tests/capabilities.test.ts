@@ -59,6 +59,10 @@ const { adb } = vi.hoisted(() => {
       appAction: ok,
       reboot: ok,
       shell: ok,
+      listFiles: async () => [],
+      renameFile: ok,
+      deleteFile: ok,
+      createDirectory: ok,
       screenshot: async () => ({ url: 'x.png', path: '/x.png', width: 1, height: 1, size: 1, capturedAt: 0 }),
       saveShot: ok,
     } as unknown as Record<string, unknown>,
@@ -192,12 +196,68 @@ describe('入口跟着能力走', () => {
     const tip = wrapper.find('[data-action="quick-tip"]')
 
     expect(tip.exists()).toBe(true)
-    expect(tip.attributes('data-tips')).toBe('screenshot,push-file,reboot')
+    expect(tip.attributes('data-tips')).toBe('screenshot,files,shell,push-file,reboot')
     expect(tip.attributes('data-tip')).toBe('screenshot')
     expect(tip.text()).toContain('截图')
     expect(wrapper.find('.tip-dot').exists()).toBe(false)
     expect(wrapper.find('.tip-dots').exists()).toBe(false)
 
+    wrapper.unmount()
+  })
+
+  it('文件管理按钮进入当前设备的文件页', async () => {
+    const wrapper = await mountDetail()
+
+    await wrapper.find('[data-action="files"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/files/PHONE')
+    expect(wrapper.text()).toContain('设备目录')
+
+    wrapper.unmount()
+  })
+
+  it('文件管理页顶栏返回回到设备详情页，而不是首页', async () => {
+    const wrapper = await mountDetail()
+
+    await wrapper.find('[data-action="files"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('.back-brand').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/device/PHONE')
+    wrapper.unmount()
+  })
+
+  it('ADB 命令按钮进入当前设备的命令页', async () => {
+    const wrapper = await mountDetail()
+
+    await wrapper.find('[data-action="shell"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/shell/PHONE')
+    expect(wrapper.text()).toContain('执行命令')
+    wrapper.unmount()
+  })
+
+  it('ADB 命令页顶栏返回回到设备详情页，而不是首页', async () => {
+    const wrapper = await mountDetail()
+
+    await wrapper.find('[data-action="shell"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('.back-brand').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/device/PHONE')
+    wrapper.unmount()
+  })
+
+  it('快捷操作的按钮区独立于标题行，说明文字另起一行', async () => {
+    const wrapper = await mountDetail()
+
+    expect(wrapper.find('.panel-head .tool-row').exists()).toBe(false)
+    expect(wrapper.find('.quick-tools').exists()).toBe(true)
+    expect(wrapper.find('.quick-tip').exists()).toBe(true)
     wrapper.unmount()
   })
 

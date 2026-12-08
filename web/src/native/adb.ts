@@ -1,4 +1,6 @@
 import { Capacitor } from '@capacitor/core'
+import * as files from '../../shared/files'
+import type { AdbTransport } from '../../shared/transport'
 import type {
   AppAction,
   AppDetail,
@@ -7,6 +9,7 @@ import type {
   Device,
   DeviceInfo,
   EnvInfo,
+  FileEntry,
   OpResult,
   PullJob,
   RebootMode,
@@ -26,13 +29,20 @@ import { createCapacitorClient } from './capacitorClient'
 export interface AdbClient {
   env(): Promise<EnvInfo>
   devices(): Promise<Device[]>
-  connect(host: string, port: number): Promise<OpResult>
+  /** waitAuthMs=0 让原生连接快速失败，把授权等待交给前端统一控制 */
+  connect(host: string, port: number, waitAuthMs?: number): Promise<OpResult>
   disconnect(serial: string): Promise<OpResult>
   info(serial: string): Promise<DeviceInfo>
   apps(serial: string, scope: AppScope): Promise<string[]>
   reboot(serial: string, mode: RebootMode): Promise<OpResult>
   shell(serial: string, cmd: string): Promise<ShellResult>
+  /** 文件管理：目录列表和三个写操作，两端都走 shared/files */
+  listFiles(serial: string, path: string): Promise<FileEntry[]>
+  renameFile(serial: string, path: string, newName: string): Promise<OpResult>
+  deleteFile(serial: string, path: string, recursive: boolean): Promise<OpResult>
+  createDirectory(serial: string, dir: string, name: string): Promise<OpResult>
   appMeta(serial: string, pkg: string, force?: boolean): Promise<AppMeta>
+  appMetaBatch?(serial: string, packages: string[], force?: boolean): Promise<AppMeta[]>
   appDetail(serial: string, pkg: string): Promise<AppDetail>
   appAction(serial: string, pkg: string, action: AppAction, mode?: UninstallMode): Promise<OpResult>
   screenshot(serial: string): Promise<ScreenshotResult>
@@ -45,6 +55,8 @@ export interface AdbClient {
   enableWireless?(serial: string, port: number): Promise<OpResult & { address?: string }>
   /** 仅电脑端：重新拉起 USB 授权弹窗（手机端没法替目标设备弹框） */
   reauthorize?(serial: string): Promise<OpResult>
+  /** 仅电脑端：Android 11+ 无线调试用配对码重新建立信任 */
+  pair?(host: string, port: number, code: string): Promise<OpResult>
   /** 电脑端传 File；手机端不传，由系统文件选择器选 APK */
   install?(serial: string, file?: File, onProgress?: (percent: number) => void): Promise<OpResult>
   /** 把文件送到手机的 Download 目录。电脑端传 File，手机端自己弹系统文件选择器 */
@@ -92,6 +104,16 @@ function post<T>(url: string, body?: unknown): Promise<T> {
 }
 
 class HttpAdbClient implements AdbClient {
+  /** 文件操作只需要 shell，不需要把二进制读进网页 */
+  private fileTransport(serial: string): AdbTransport {
+    return {
+      shell: (command) => this.shell(serial, command),
+      binary: async () => {
+        throw new Error('文件操作不需要读取二进制')
+      },
+    }
+  }
+
   env() {
     return request<EnvInfo>('/api/env')
   }
@@ -101,8 +123,12 @@ class HttpAdbClient implements AdbClient {
     return data.devices
   }
 
-  connect(host: string, port: number) {
-    return post<OpResult>('/api/devices/connect', { host, port })
+  scan(port = 5555) {
+    return request<{ hosts: string[] }>(`/api/devices/scan?port=${port}`).then((data) => data.hosts)
+  }
+
+  connect(host: string, port: number, waitAuthMs?: number) {
+    return post<OpResult>('/api/devices/connect', { host, port, waitAuthMs })
   }
 
   disconnect(serial: string) {
@@ -115,6 +141,10 @@ class HttpAdbClient implements AdbClient {
 
   reauthorize(serial: string) {
     return post<OpResult>(`/api/devices/${encode(serial)}/reauthorize`)
+  }
+
+  pair(host: string, port: number, code: string) {
+    return post<OpResult>('/api/devices/pair', { host, port, code })
   }
 
   info(serial: string) {
@@ -210,9 +240,29 @@ class HttpAdbClient implements AdbClient {
     return post<ShellResult>(`/api/devices/${encode(serial)}/shell`, { cmd })
   }
 
+  listFiles(serial: string, path: string) {
+    return files.listFiles(this.fileTransport(serial), path)
+  }
+
+  renameFile(serial: string, path: string, newName: string) {
+    return files.renameFile(this.fileTransport(serial), path, newName)
+  }
+
+  deleteFile(serial: string, path: string, recursive: boolean) {
+    return files.deleteFile(this.fileTransport(serial), path, recursive)
+  }
+
+  createDirectory(serial: string, dir: string, name: string) {
+    return files.createDirectory(this.fileTransport(serial), dir, name)
+  }
+
   appMeta(serial: string, pkg: string, force = false) {
     const suffix = force ? '?force=1' : ''
     return request<AppMeta>(`/api/devices/${encode(serial)}/apps/${encodeURIComponent(pkg)}/meta${suffix}`)
+  }
+
+  appMetaBatch(serial: string, packages: string[], force = false) {
+    return post<{ metas: AppMeta[] }>(`/api/devices/${encode(serial)}/apps/meta`, { packages, force }).then((data) => data.metas)
   }
 
   appDetail(serial: string, pkg: string) {

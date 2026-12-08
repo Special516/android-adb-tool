@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { buildAppMeta } from '../../shared/appmeta/meta'
+import { buildAppMeta, buildAppMetaPlan, bytesToBase64, readAppIcon, type AppMetaPlan } from '../../shared/appmeta/meta'
 import { humanize } from '../../shared/errors'
+import * as files from '../../shared/files'
 import * as ops from '../../shared/ops'
 import { readPngSize, timestampName } from '../../shared/png'
 import type {
@@ -10,6 +11,7 @@ import type {
   Device,
   DeviceInfo,
   EnvInfo,
+  FileEntry,
   OpResult,
   RebootMode,
   ScreenshotResult,
@@ -33,7 +35,7 @@ interface FileResult {
 interface AdbBridgePlugin {
   getEnv(): Promise<EnvInfo>
   connections(): Promise<{ devices: Device[] }>
-  connect(options: { host: string; port: number }): Promise<OpResult & { serial: string; model: string }>
+  connect(options: { host: string; port: number; waitAuthMs?: number }): Promise<OpResult & { serial: string; model: string }>
   disconnect(options: { serial: string }): Promise<OpResult>
   exec(options: { serial: string; command: string }): Promise<ShellResult>
   execDetached(options: { serial: string; command: string }): Promise<{ ok: boolean }>
@@ -44,6 +46,7 @@ interface AdbBridgePlugin {
   installFile(options: { serial: string; path: string; name: string }): Promise<OpResult>
   saveToAlbum(options: { path: string; name: string; mime: string }): Promise<{ ok: boolean; message: string; path?: string }>
   scan(options: { port: number }): Promise<{ hosts: string[]; port: number }>
+  helperApps(options: { serial: string; scope: string }): Promise<{ output: string }>
 }
 
 export const AdbBridge = registerPlugin<AdbBridgePlugin>('AdbBridge')
@@ -89,6 +92,83 @@ function transportFor(serial: string): AdbTransport {
 
 /** 应用名与图标的会话内缓存。只放内存：图标加起来有几 MB，不值得写进本地存储 */
 const metaCache = new Map<string, AppMeta>()
+const labelCache = new Map<string, AppMeta>()
+const planCache = new Map<string, AppMetaPlan>()
+const helperCache = new Map<string, Map<string, { meta: AppMeta; iconPath: string }>>()
+/** helper 返回的图标在后台整批读取；界面先拿名称渲染列表，图标到位后再补上 */
+const helperIconLoading = new Map<string, Promise<void>>()
+let helperIconGeneration = 0
+const cleanupScheduled = new Set<string>()
+/** helper 跑不起来的设备。记住它，免得每次读列表都白跑一遍 helper 再退回 APK 解析；手动刷新时重试 */
+const helperUnavailable = new Set<string>()
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+/** 原生桥是单线程，逐个 cat 图标会有几十次往返；改为一次命令批量 base64 输出。 */
+async function preloadHelperIcons(serial: string, packages: string[], generation: number): Promise<void> {
+  const entries = packages
+    .map((pkg) => helperCache.get(serial)?.get(pkg))
+    .filter((entry): entry is { meta: AppMeta; iconPath: string } => Boolean(entry?.iconPath))
+  if (!entries.length) return
+
+  const command = entries
+    .map((entry, index) => `echo '--ADBTOOL-ICON-${index}--'; base64 ${shellQuote(entry.iconPath)} 2>/dev/null`)
+    .join('; ')
+  const file = await AdbBridge.execOutToFile({
+    serial,
+    command,
+    name: `tmp/helper-icons-${Date.now()}-${tempCounter++}.txt`,
+  })
+  const text = new TextDecoder().decode(await readBinary(file))
+  // 刷新时可能已经开始了新一轮图标读取，旧结果不要再写进缓存。
+  if (generation !== helperIconGeneration) return
+  const chunks: string[][] = []
+  let current = -1
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^--ADBTOOL-ICON-(\d+)--$/.exec(line.trim())
+    if (marker) {
+      current = Number(marker[1])
+      chunks[current] = []
+    } else if (current >= 0 && line.trim()) {
+      ;(chunks[current] ??= []).push(line.trim())
+    }
+  }
+  for (let index = 0; index < entries.length; index++) {
+    const encoded = chunks[index]?.join('')
+    if (!encoded) continue
+    const meta: AppMeta = {
+      ...entries[index].meta,
+      icon: `data:image/png;base64,${encoded}`,
+      source: 'helper',
+      cached: true,
+    }
+    metaCache.set(`${serial}|${meta.packageName}`, meta)
+  }
+}
+
+function scheduleCacheCleanup(serial: string) {
+  if (cleanupScheduled.has(serial)) return
+  cleanupScheduled.add(serial)
+  globalThis.setTimeout(async () => {
+    try {
+      const active = new Set(await ops.listPackages(transportFor(serial), 'all'))
+      for (const cache of [metaCache, labelCache]) {
+        for (const key of cache.keys()) {
+          if (key.startsWith(`${serial}|`) && !active.has(key.slice(serial.length + 1))) cache.delete(key)
+        }
+      }
+      for (const key of planCache.keys()) {
+        if (key.startsWith(`${serial}|`) && !active.has(key.slice(serial.length + 1))) planCache.delete(key)
+      }
+    } catch {
+      // 设备暂时离线时保留缓存，下次读取时再清理。
+    } finally {
+      cleanupScheduled.delete(serial)
+    }
+  }, 5000)
+}
 
 export function createCapacitorClient() {
   return {
@@ -98,9 +178,9 @@ export function createCapacitorClient() {
       return (await AdbBridge.connections()).devices
     },
 
-    async connect(host: string, port: number): Promise<OpResult> {
+    async connect(host: string, port: number, waitAuthMs?: number): Promise<OpResult> {
       try {
-        return await AdbBridge.connect({ host, port })
+        return await AdbBridge.connect({ host, port, waitAuthMs })
       } catch (error) {
         return { ok: false, message: humanize(toError(error).message) }
       }
@@ -110,21 +190,119 @@ export function createCapacitorClient() {
 
     info: (serial: string) => ops.readInfo(transportFor(serial), serial),
 
-    apps: (serial: string, scope: AppScope) => ops.listPackages(transportFor(serial), scope),
+    async apps(serial: string, scope: AppScope) {
+      const packages = await ops.listPackages(transportFor(serial), scope)
+      scheduleCacheCleanup(serial)
+      return packages
+    },
 
     reboot: (serial: string, mode: RebootMode) => ops.rebootDevice(transportFor(serial), mode),
 
     shell: (serial: string, cmd: string) => AdbBridge.exec({ serial, command: cmd }),
 
+    listFiles: (serial: string, path: string): Promise<FileEntry[]> => files.listFiles(transportFor(serial), path),
+
+    renameFile: (serial: string, path: string, newName: string): Promise<OpResult> =>
+      files.renameFile(transportFor(serial), path, newName),
+
+    deleteFile: (serial: string, path: string, recursive: boolean): Promise<OpResult> =>
+      files.deleteFile(transportFor(serial), path, recursive),
+
+    createDirectory: (serial: string, dir: string, name: string): Promise<OpResult> =>
+      files.createDirectory(transportFor(serial), dir, name),
+
     appMeta: async (serial: string, pkg: string, force = false): Promise<AppMeta> => {
       const key = `${serial}|${pkg}`
-      if (!force) {
+      // 强制刷新时 appMetaBatch 已经重跑过 helper 并写回缓存，这里直接复用新数据。
+      if (!force || helperCache.has(serial)) {
         const cached = metaCache.get(key)
-        if (cached) return cached
+        if (cached?.icon) return cached
       }
-      const meta = await buildAppMeta(transportFor(serial), pkg)
+      const helper = helperCache.get(serial)?.get(pkg)
+      if (helper) {
+        // 图标可能还在后台整批读取，等它写完再返回，避免退化成逐个 cat。
+        await helperIconLoading.get(serial)
+        const ready = metaCache.get(key)
+        if (ready?.icon) return ready
+        if (!force && helper.iconPath) {
+          const file = await AdbBridge.execOutToFile({ serial, command: `cat '${helper.iconPath.replace(/'/g, "'\\''")}'`, name: `tmp/helper-${Date.now()}-${tempCounter++}.png` })
+          const icon = `data:image/png;base64,${bytesToBase64(await readBinary(file))}`
+          const meta = { ...helper.meta, icon, source: 'helper' as const, cached: true }
+          metaCache.set(key, meta)
+          return meta
+        }
+      }
+      let plan = force ? undefined : planCache.get(key)
+      if (!plan) {
+        plan = await buildAppMetaPlan(transportFor(serial), pkg)
+        planCache.set(key, plan)
+      }
+      const meta = { ...plan.meta, icon: await readAppIcon(transportFor(serial), plan), source: 'apk' as const, cached: false }
       metaCache.set(key, meta)
       return meta
+    },
+
+    async appMetaBatch(serial: string, packages: string[], force = false): Promise<AppMeta[]> {
+      if (force) helperUnavailable.delete(serial)
+      if (!helperUnavailable.has(serial)) try {
+        // 已有 helper 结果就直接用；只有强制刷新才重新跑 helper，避免重复推 APK。
+        if (force || !helperCache.has(serial)) {
+          const raw = await AdbBridge.helperApps({ serial, scope: 'all' })
+          const rows = raw.output.split(/\r?\n/).map((line) => {
+            try { return JSON.parse(line) as { package: string; label: string; apkPath: string; iconPath: string; versionName: string; versionCode: string } } catch { return null }
+          }).filter((row): row is { package: string; label: string; apkPath: string; iconPath: string; versionName: string; versionCode: string } => Boolean(row?.package))
+          const map = new Map<string, { meta: AppMeta; iconPath: string }>()
+          for (const row of rows) map.set(row.package, { meta: { packageName: row.package, label: row.label || row.package, icon: null, versionName: row.versionName || '', versionCode: row.versionCode || '', apkPath: row.apkPath || '' }, iconPath: row.iconPath || '' })
+          helperCache.set(serial, map)
+        }
+        if (force) {
+          // 丢掉上一轮的合并结果，强制刷新时用刚读到的 helper 数据重建图标。
+          for (const pkg of packages) metaCache.delete(`${serial}|${pkg}`)
+        }
+        const helper = helperCache.get(serial)!
+        // helper 输出自带名称和版本，先写进缓存让列表可以立刻渲染；
+        // 图标整批读取放到后台，读完后 appMeta 会直接从缓存拿到。
+        for (const pkg of packages) {
+          const entry = helper.get(pkg)
+          if (!entry) continue
+          const meta: AppMeta = { ...entry.meta, source: 'helper', cached: true }
+          metaCache.set(`${serial}|${pkg}`, meta)
+        }
+        const generation = ++helperIconGeneration
+        const iconTask = preloadHelperIcons(serial, packages, generation).catch(() => undefined)
+        helperIconLoading.set(serial, iconTask)
+        return packages
+          .map((pkg) => metaCache.get(`${serial}|${pkg}`))
+          .filter((meta): meta is AppMeta => Boolean(meta))
+      } catch {
+        // helper 不可执行时继续使用现有 APK 解析。
+        helperUnavailable.add(serial)
+        helperCache.delete(serial)
+      }
+      const result: AppMeta[] = []
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < packages.length) {
+          const index = cursor++
+          const pkg = packages[index]
+          const key = `${serial}|${pkg}`
+          if (!force) {
+            const cached = labelCache.get(key)
+            if (cached) {
+              result[index] = cached
+              continue
+            }
+          }
+          // 批量阶段只解析名称和版本，图标留给可见行按需读取。
+          const plan = await buildAppMetaPlan(transportFor(serial), pkg)
+          planCache.set(key, plan)
+          const label = { ...plan.meta, source: 'apk' as const, cached: false }
+          labelCache.set(key, label)
+          result[index] = label
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, packages.length) }, worker))
+      return result
     },
 
     appDetail: (serial: string, pkg: string) => ops.readAppDetail(transportFor(serial), pkg),

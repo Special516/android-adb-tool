@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   captureScreenshot,
   clearAppData,
+  getApkPath,
   listPackages,
   parseStorage,
   readAppDetail,
@@ -221,6 +222,16 @@ describe('应用列表与详情', () => {
   it('列表为空且报错时抛出，不把「断开」显示成「没有应用」', async () => {
     const transport = new ScriptedTransport(() => ({ stdout: '', stderr: 'error: no devices/emulators found', code: 1 }))
     await expect(listPackages(transport, 'third')).rejects.toThrow('设备未连接')
+  })
+
+  it('分包应用取 base.apk，即使它不在第一行', async () => {
+    const split = new ScriptedTransport(
+      () => 'package:/data/app/~~a/com.x-1/split_config.arm64_v8a.apk\npackage:/data/app/~~a/com.x-1/base.apk\n',
+    )
+    expect(await getApkPath(split, 'com.x')).toBe('/data/app/~~a/com.x-1/base.apk')
+
+    const single = new ScriptedTransport(() => 'package:/system/priv-app/Settings/Settings.apk\n')
+    expect(await getApkPath(single, 'com.android.settings')).toBe('/system/priv-app/Settings/Settings.apk')
   })
 
   it('从 dumpsys 输出里取出版本、路径与安装时间', async () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -10,15 +10,18 @@ const { adb, state } = vi.hoisted(() => ({
   state: {
     devices: [] as Array<Record<string, unknown>>,
     scanHosts: [] as string[],
-    connectCalls: [] as Array<[string, number]>,
+    connectCalls: [] as Array<[string, number, number?]>,
     reauthorizeCalls: [] as string[],
+    connectUnauthorized: false,
+    authorizeOnReauthorize: true,
   },
   adb: {
     env: async () => ({ platform: 'android', adb: { available: true, path: '', version: '' }, deviceCount: 0 }),
     devices: async () => state.devices,
     scan: async () => state.scanHosts,
-    connect: async (host: string, port: number) => {
-      state.connectCalls.push([host, port])
+    connect: async (host: string, port: number, waitAuthMs?: number) => {
+      state.connectCalls.push([host, port, waitAuthMs])
+      if (state.connectUnauthorized) return { ok: false, message: '设备未授权：请在设备屏幕上点「允许」' }
       state.devices = [
         { serial: `${host}:${port}`, state: 'device', model: 'Test Phone', product: 'test-phone', usable: true, wireless: true },
       ]
@@ -27,9 +30,11 @@ const { adb, state } = vi.hoisted(() => ({
     disconnect: async () => ({ ok: true, message: '已断开' }),
     reauthorize: async (serial: string) => {
       state.reauthorizeCalls.push(serial)
-      state.devices = [
-        { serial, state: 'device', model: 'Test Phone', product: 'test-phone', usable: true, wireless: true },
-      ]
+      if (state.authorizeOnReauthorize) {
+        state.devices = [
+          { serial, state: 'device', model: 'Test Phone', product: 'test-phone', usable: true, wireless: true },
+        ]
+      }
       return { ok: true, message: '已重新发起连接' }
     },
   },
@@ -52,6 +57,12 @@ describe('首页设备卡片', () => {
     state.scanHosts = []
     state.connectCalls = []
     state.reauthorizeCalls = []
+    state.connectUnauthorized = false
+    state.authorizeOnReauthorize = true
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('卡片是带 tabindex 的 div，点击后不画焦点框；hover 态只在鼠标设备生效', () => {
@@ -81,7 +92,8 @@ describe('首页设备卡片', () => {
     await flushPromises()
     await flushPromises()
 
-    expect(state.connectCalls).toEqual([['192.0.2.29', 5555]])
+    // 点扫描到的卡片时让原生快速握手，等待和取消交给前端弹层
+    expect(state.connectCalls).toEqual([['192.0.2.29', 5555, 0]])
     expect(router.currentRoute.value.path).toBe('/device/192.0.2.29%3A5555')
 
     wrapper.unmount()
@@ -106,6 +118,55 @@ describe('首页设备卡片', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.path).toBe('/device/192.0.2.30%3A5555')
+
+    wrapper.unmount()
+  })
+
+  it('等待授权期间可以取消，取消后不再进入详情页', async () => {
+    state.connectUnauthorized = true
+    state.authorizeOnReauthorize = false
+    state.devices = [
+      { serial: '192.0.2.31:5555', state: 'unauthorized', usable: false, wireless: true },
+    ]
+    const wrapper = await mountHome()
+
+    await wrapper.find('[data-action="device-card"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.auth-overlay').exists()).toBe(true)
+    expect(wrapper.text()).toContain('剩余 60 秒')
+
+    await wrapper.find('[data-action="cancel-auth"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.auth-overlay').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已取消等待授权')
+
+    // 即便之前的等待循环还在跑，也不会再把用户带进详情页
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+
+    wrapper.unmount()
+  })
+
+  it('60 秒没有点授权时提示等待超时且无法判断设备端是否取消', async () => {
+    vi.useFakeTimers()
+    state.connectUnauthorized = true
+    state.authorizeOnReauthorize = false
+    state.devices = [
+      { serial: '192.0.2.32:5555', state: 'unauthorized', usable: false, wireless: true },
+    ]
+    const wrapper = await mountHome()
+
+    await wrapper.find('[data-action="device-card"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.auth-overlay').exists()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(60_000 + 1500)
+    await flushPromises()
+
+    expect(wrapper.find('.auth-overlay').exists()).toBe(false)
+    expect(wrapper.text()).toContain('等待设备授权超时')
+    expect(wrapper.text()).toContain('无法区分设备端点了「取消」')
 
     wrapper.unmount()
   })

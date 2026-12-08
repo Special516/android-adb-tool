@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import type { AppMeta, DeviceInfo, ScreenshotResult } from '../../shared/types'
+import type { AppMeta, AppScope, DeviceInfo, ScreenshotResult } from '../../shared/types'
 import { RebootMode } from '../../shared/types'
 import AppSheet from '../components/AppSheet.vue'
 import ShotModal from '../components/ShotModal.vue'
@@ -41,16 +41,55 @@ const scope = ref<'third' | 'system'>('third')
 const packages = ref<string[]>([])
 const appsError = ref('')
 const loadingApps = ref(false)
+// 已有列表时刷新不切到加载态，避免弹窗背后的列表整块消失。
+const refreshingApps = ref(false)
 const keyword = ref('')
 
 const metas = ref<Record<string, AppMeta>>({})
+const iconStates = ref<Record<string, 'loading' | 'done' | 'failed'>>({})
+
+// helper 读取一次要推送 APK 并跑 app_process，切分类时直接复用上次结果。
+// 按分类各存一份，切回来时连包名、名称、图标一起还原；只有刷新或应用变更才重读。
+type AppListCache = {
+  packages: string[]
+  metas: Record<string, AppMeta>
+  iconStates: Record<string, 'loading' | 'done' | 'failed'>
+}
+const appsCache = new Map<AppScope, AppListCache>()
+
+function saveAppsCache(target: AppScope, scopePackages: string[]) {
+  const metasForScope: Record<string, AppMeta> = {}
+  const statesForScope: Record<string, 'loading' | 'done' | 'failed'> = {}
+  for (const pkg of scopePackages) {
+    if (metas.value[pkg]) metasForScope[pkg] = metas.value[pkg]
+    const state = iconStates.value[pkg]
+    // 未完成的图标不进缓存，切回来时显示兜底图标而不是卡在 loading。
+    if (state && state !== 'loading') statesForScope[pkg] = state
+  }
+  appsCache.set(target, { packages: [...scopePackages], metas: metasForScope, iconStates: statesForScope })
+}
+
+function applyAppsCache(entry: AppListCache) {
+  packages.value = [...entry.packages]
+  // 两个分类共用同一份名称/图标表，切回来时把对面的数据也带上，搜索不会漏。
+  metas.value = { ...metas.value, ...entry.metas }
+  iconStates.value = { ...iconStates.value, ...entry.iconStates }
+  appsError.value = ''
+  loadingApps.value = false
+}
+
 const sheetPkg = ref('')
+let sheetScrollY = 0
 const listRef = ref<HTMLElement | null>(null)
 
-let observer: IntersectionObserver | null = null
 let activeLoads = 0
-const MAX_LOADS = 4
+// 电脑端 adb 可并行处理多个图标；手机端原生桥会串行执行，保持较小队列避免堆积。
+const helperMode = typeof adb.scan === 'function'
+const MAX_LOADS = helperMode ? 2 : 6
+const INITIAL_APP_COUNT = 10
 const queue: string[] = []
+let appsLoadToken = 0
+let detailReady = false
 
 const shot = ref<ScreenshotResult | null>(null)
 const shooting = ref(false)
@@ -70,9 +109,11 @@ const REBOOT_OPTIONS: ReadonlyArray<{ mode: RebootMode; label: string; desc: str
 ]
 
 /** 快捷操作一次只显示一条说明，隔几秒换下一条；每个按钮都有自己那条 */
-type QuickTip = { action: 'screenshot' | 'push-file' | 'reboot'; text: string }
+type QuickTip = { action: 'screenshot' | 'files' | 'shell' | 'push-file' | 'reboot'; text: string }
 const QUICK_TIPS: ReadonlyArray<QuickTip> = [
   { action: 'screenshot', text: '点「截图」抓一张当前屏幕，弹窗里可预览并保存到相册。' },
+  { action: 'files', text: '点「文件管理」浏览设备目录，查看文件信息，还能重命名或删除。' },
+  { action: 'shell', text: '点「ADB 命令」直接执行 shell 命令，查看输出和退出码。' },
   { action: 'push-file', text: '点「发送文件」把选中的文件放到目标设备的 Download 目录。' },
   { action: 'reboot', text: '点「重启」展开菜单，可选正常重启、Recovery 或 Fastboot。' },
 ]
@@ -99,6 +140,8 @@ const online = computed(() => state.value === 'device')
 const canRetryAuth = computed(
   () => canReauthorize && ['unauthorized', 'no permissions', 'offline'].includes(state.value),
 )
+/** 顶栏只反映设备信息读取；应用列表有自己的刷新按钮和 loading 状态 */
+const reloading = computed(() => loadingInfo.value)
 
 const infoRows = computed<Array<[string, string]>>(() => {
   const value = info.value
@@ -152,30 +195,26 @@ async function copyPkg(pkg: string) {
 }
 
 function enqueueMeta(pkg: string) {
-  if (metas.value[pkg] || queue.includes(pkg)) return
+  if (iconStates.value[pkg] || queue.includes(pkg)) return
   queue.push(pkg)
   void pump()
+}
+
+function mergeMeta(pkg: string, meta: AppMeta) {
+  const current = metas.value[pkg]
+  metas.value[pkg] = {
+    ...current,
+    ...meta,
+    // 批量名称读取不带图标，不能把已经加载好的图标清掉。
+    icon: meta.icon ?? current?.icon ?? null,
+  }
 }
 
 async function pump() {
   while (activeLoads < MAX_LOADS && queue.length) {
     const pkg = queue.shift() as string
     activeLoads += 1
-    adb
-      .appMeta(props.serial, pkg)
-      .then((meta) => {
-        metas.value[pkg] = meta
-      })
-      .catch(() => {
-        metas.value[pkg] = {
-          packageName: pkg,
-          label: pkg,
-          icon: null,
-          versionName: '',
-          versionCode: '',
-          apkPath: '',
-        }
-      })
+    readMeta(pkg, false)
       .finally(() => {
         activeLoads -= 1
         void pump()
@@ -183,17 +222,56 @@ async function pump() {
   }
 }
 
-function observeRows() {
-  if (!observer || !listRef.value) return
-  listRef.value.querySelectorAll<HTMLElement>('[data-pkg]').forEach((row) => {
-    if (row.dataset.observed) return
-    row.dataset.observed = '1'
-    observer?.observe(row)
-  })
+async function readMeta(pkg: string, force: boolean, token = appsLoadToken) {
+  iconStates.value[pkg] = 'loading'
+  try {
+    const meta = await adb.appMeta(props.serial, pkg, force)
+    if (token !== appsLoadToken) return
+    mergeMeta(pkg, meta)
+    iconStates.value[pkg] = 'done'
+  } catch {
+    if (token !== appsLoadToken) return
+    metas.value[pkg] ??= { packageName: pkg, label: pkg, icon: null, versionName: '', versionCode: '', apkPath: '' }
+    iconStates.value[pkg] = 'failed'
+  }
+}
+
+async function loadMetaBatch(token: number, packages: string[], force: boolean) {
+  if (token !== appsLoadToken || !packages.length) return
+  const todo = packages.filter((pkg) => !iconStates.value[pkg])
+  todo.forEach((pkg) => { iconStates.value[pkg] = 'loading' })
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < todo.length && token === appsLoadToken) {
+      const pkg = todo[cursor++]
+      await readMeta(pkg, force, token)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(MAX_LOADS, todo.length) }, worker))
+}
+
+/** 图标读取失败时点图标是重试；其他时候点击冒泡到整行，和点名称一样打开详情 */
+function onIconClick(event: MouseEvent, pkg: string) {
+  if (iconStates.value[pkg] !== 'failed') return
+  event.stopPropagation()
+  retryIcon(pkg)
+}
+
+function retryIcon(pkg: string) {
+  delete iconStates.value[pkg]
+  enqueueMeta(pkg)
 }
 
 function openSheet(pkg: string) {
+  sheetScrollY = window.scrollY || document.documentElement.scrollTop || 0
   sheetPkg.value = pkg
+}
+
+function closeSheet() {
+  sheetPkg.value = ''
+  const restore = () => window.scrollTo(0, sheetScrollY)
+  if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(restore)
+  else window.setTimeout(restore, 0)
 }
 
 async function loadInfo() {
@@ -209,21 +287,117 @@ async function loadInfo() {
   }
 }
 
-async function loadApps() {
-  loadingApps.value = true
+async function loadApps(force = false) {
+  const token = ++appsLoadToken
+  const target = scope.value
+  queue.length = 0
+  // 上一轮请求会因 token 失效而停止写入；未完成项必须重新放回本轮队列。
+  for (const pkg of Object.keys(iconStates.value)) {
+    if (iconStates.value[pkg] === 'loading') delete iconStates.value[pkg]
+  }
+  if (!force) {
+    const cached = appsCache.get(target)
+    if (cached) {
+      applyAppsCache(cached)
+      return
+    }
+  }
+  // 手动刷新时列表还在，就保持显示，按钮转圈即可；只有首次读取才换成加载态。
+  const keepList = force && packages.value.length > 0
+  refreshingApps.value = keepList
+  if (!keepList) loadingApps.value = true
   appsError.value = ''
   try {
-    packages.value = await adb.apps(props.serial, scope.value)
-  } catch (err) {
-    appsError.value = err instanceof Error ? err.message : String(err)
-    packages.value = []
-  } finally {
+    let batchPackages: string[]
+    let thirdPackages: string[] | undefined
+    let systemPackages: string[] | undefined
+    if (helperMode) {
+      // helper 一次就读全部应用：两个分类的包名都取回来，只跑一次读取，
+      // 之后切换分类直接用缓存，不再反复推 APK 和起 app_process。
+      const [third, system] = await Promise.all([
+        adb.apps(props.serial, 'third'),
+        adb.apps(props.serial, 'system'),
+      ])
+      if (token !== appsLoadToken) return
+      thirdPackages = third
+      systemPackages = system
+      packages.value = target === 'third' ? third : system
+      batchPackages = [...third, ...system]
+    } else {
+      packages.value = await adb.apps(props.serial, target)
+      if (token !== appsLoadToken) return
+      batchPackages = packages.value
+    }
+    // 包名一经拿到就把应用行渲染出来；名称、图标在后台补齐。
+    // 原生桥是单线程的，等完整元数据（helper + 整批图标）再显示会让整页卡好几秒。
     loadingApps.value = false
+    refreshingApps.value = true
     await nextTick()
-    observeRows()
-    // 没有 IntersectionObserver 时降级：直接全部排队
-    if (!observer) packages.value.forEach(enqueueMeta)
+
+    const active = new Set(batchPackages)
+    for (const pkg of Object.keys(metas.value)) if (!active.has(pkg)) delete metas.value[pkg]
+    for (const pkg of Object.keys(iconStates.value)) if (!active.has(pkg)) delete iconStates.value[pkg]
+    if (force) {
+      // 刷新只更新缺失项，保留已完成的名称和图标缓存。
+      for (const pkg of batchPackages) {
+        if (iconStates.value[pkg] === 'failed') delete iconStates.value[pkg]
+      }
+    }
+    if (adb.appMetaBatch) {
+      // helper 先返回名称，图标在后台整批读取；列表已经渲染，这里只是回填数据。
+      const batch = await adb.appMetaBatch(props.serial, batchPackages, force)
+      if (token !== appsLoadToken) return
+      if (Array.isArray(batch)) {
+        for (const meta of batch) {
+          mergeMeta(meta.packageName, meta)
+          if (meta.icon) iconStates.value[meta.packageName] = 'done'
+        }
+        // 兼容 helper 不返回图标或旧客户端批量接口只返回名称的情况。
+        const missingIcons = batchPackages.filter((pkg) => !metas.value[pkg]?.icon)
+        if (missingIcons.length) await loadMetaBatch(token, missingIcons, force)
+      } else {
+        await loadMetaBatch(token, batchPackages, force)
+      }
+    } else {
+      const labelPackages = [...packages.value]
+      const priorityPackages = labelPackages.slice(0, INITIAL_APP_COUNT)
+      const remainingPackages = labelPackages.slice(INITIAL_APP_COUNT)
+      void loadMetaBatch(token, priorityPackages, force).then(() => loadMetaBatch(token, remainingPackages, force))
+    }
+    refreshingApps.value = false
+    if (token === appsLoadToken) {
+      if (helperMode && thirdPackages && systemPackages) {
+        saveAppsCache('third', thirdPackages)
+        saveAppsCache('system', systemPackages)
+      } else {
+        saveAppsCache(target, packages.value)
+      }
+    }
+    return
+  } catch (err) {
+    if (token !== appsLoadToken) return
+    const message = err instanceof Error ? err.message : String(err)
+    if (keepList) {
+      // 刷新失败时保留已经显示的应用，不要因为一次失败把列表清空。
+      notify(`刷新应用列表失败：${message}`)
+    } else {
+      appsError.value = message
+      packages.value = []
+    }
+    // 失败的结果不缓存，下次切换分类时还能重新尝试。
+    appsCache.delete(target)
+  } finally {
+    if (token !== appsLoadToken) return
+    loadingApps.value = false
+    refreshingApps.value = false
   }
+}
+
+/** 顶部重读主要用于设备信息；只有应用列表此前失败时才顺便重试列表。 */
+async function reloadAll() {
+  const retryApps = Boolean(appsError.value)
+  await loadInfo()
+  if (retryApps) await loadApps()
 }
 
 async function switchScope(next: 'third' | 'system') {
@@ -235,6 +409,21 @@ async function switchScope(next: 'third' | 'system') {
 
 function closeRebootMenu() {
   rebootOpen.value = false
+}
+
+function openFiles() {
+  router.push(`/files/${encodeURIComponent(props.serial)}`)
+}
+
+function openShell() {
+  router.push(`/shell/${encodeURIComponent(props.serial)}`)
+}
+
+function onAppChanged(message: string) {
+  notify(message)
+  // 安装、卸载、停用都会改变两个分类的列表，旧缓存不能再给切换分类用。
+  appsCache.clear()
+  void loadApps(true)
 }
 
 // 菜单展开时登记为弹层：安卓返回键先收起菜单，而不是离开页面
@@ -388,7 +577,9 @@ async function doInstall() {
     if (result.ok) {
       file.value = null
       metas.value = {}
-      await loadApps()
+      iconStates.value = {}
+      appsCache.clear()
+      await loadApps(true)
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -399,39 +590,29 @@ async function doInstall() {
   }
 }
 
-watch(filtered, () => {
-  void nextTick().then(observeRows)
-})
-
 onMounted(async () => {
-  if (typeof IntersectionObserver !== 'undefined') {
-    observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue
-          const pkg = (entry.target as HTMLElement).dataset.pkg
-          if (pkg) enqueueMeta(pkg)
-          observer?.unobserve(entry.target)
-        }
-      },
-      { rootMargin: '240px' },
-    )
-  }
-
   await store.refresh()
   store.startPolling()
   document.addEventListener('click', closeRebootMenu)
   tip.start()
-  await Promise.all([loadInfo(), loadApps()])
+  // 设备信息读取也要走原生单线程队列；后台跑，优先把应用列表显示出来。
+  void loadInfo()
+  await loadApps()
+  detailReady = true
+})
+
+// KeepAlive 页面重新显示时，后台做一次增量同步；已缓存的名称和图标不会被清空。
+onActivated(() => {
+  if (detailReady) void loadApps()
 })
 
 onBeforeUnmount(() => {
+  detailReady = false
+  appsLoadToken += 1
   tip.stop()
   store.stopPolling()
   document.removeEventListener('click', closeRebootMenu)
   unregisterMenu?.()
-  observer?.disconnect()
-  observer = null
   queue.length = 0
 })
 
@@ -440,6 +621,8 @@ onBeforeUnmount(() => {
 watch(state, async (next, prev) => {
   if (next === 'device' && (prev === 'unauthorized' || prev === 'offline')) {
     notify('设备已恢复连接，正在重新读取')
+    // 重新连上后应用可能变过，清掉缓存让它重读；已有列表不会切成加载态。
+    appsCache.clear()
     await Promise.all([loadInfo(), loadApps()])
   }
 })
@@ -507,9 +690,9 @@ watch(state, async (next, prev) => {
   <section class="panel">
     <div class="panel-head">
       <h2>设备信息</h2>
-      <button class="btn ghost sm" :disabled="loadingInfo" @click="loadInfo">
-        <SpinnerIcon v-if="loadingInfo" size="sm" />
-        <span>{{ loadingInfo ? '读取中…' : '重新读取' }}</span>
+      <button class="btn ghost sm" title="重新读取设备信息；应用列表失败时一并重试" :disabled="reloading" @click="reloadAll">
+        <SpinnerIcon v-if="reloading" size="sm" />
+        <span>{{ reloading ? '读取中…' : '重新读取' }}</span>
       </button>
     </div>
     <p v-if="infoError" class="alert danger">{{ infoError }}</p>
@@ -528,7 +711,9 @@ watch(state, async (next, prev) => {
   <section class="panel">
     <div class="panel-head">
       <h2>快捷操作</h2>
-      <div class="tool-row">
+    </div>
+
+    <div class="tool-row quick-tools">
         <button class="tool" data-action="screenshot" :disabled="shooting || !online" @click="takeShot">
           <SpinnerIcon v-if="shooting" size="sm" />
           <svg v-else class="tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -537,6 +722,21 @@ watch(state, async (next, prev) => {
             <path d="M8.6 6.5 9.9 4h4.2l1.3 2.5" stroke-linejoin="round" />
           </svg>
           <span>{{ shooting ? '截图中…' : '截图' }}</span>
+        </button>
+
+        <button class="tool" data-action="files" @click="openFiles">
+          <svg class="tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M3.5 6.5h6l1.8 2.2h9.2v9.3H3.5z" stroke-linejoin="round" />
+          </svg>
+          <span>文件管理</span>
+        </button>
+
+        <button class="tool" data-action="shell" :disabled="!online" @click="openShell">
+          <svg class="tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="3" y="4.5" width="18" height="15" rx="3" />
+            <path d="m7 9 3 3-3 3m6 0h4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>ADB 命令</span>
         </button>
 
         <template v-if="canPushFile">
@@ -574,7 +774,6 @@ watch(state, async (next, prev) => {
           </div>
         </div>
       </div>
-    </div>
 
     <div class="quick-tip" data-action="quick-tip" :data-tip="currentTip.action" :data-tips="tipActions">
       <TipTicker :text="currentTip.text" />
@@ -586,7 +785,7 @@ watch(state, async (next, prev) => {
       <h2>安装应用</h2>
     </div>
     <template v-if="nativePicker">
-      <p class="hint">从手机里选一个 APK，直接装到目标设备。</p>
+      <p class="hint install-hint">从手机里选一个 APK，直接装到目标设备。</p>
       <div class="install-row">
         <button class="btn primary" data-action="install-apk" :disabled="installing || !online" @click="doInstall">
           <SpinnerIcon v-if="installing" size="sm" />
@@ -614,7 +813,25 @@ watch(state, async (next, prev) => {
 
   <section class="panel">
     <div class="panel-head">
-      <h2>已安装应用</h2>
+      <div class="installed-title">
+        <h2>已安装应用</h2>
+        <button
+          class="icon-btn"
+          data-action="reload-apps"
+          type="button"
+          title="刷新已安装应用列表"
+          aria-label="刷新已安装应用列表"
+          :disabled="loadingApps || refreshingApps"
+          @click="loadApps(true)"
+        >
+          <SpinnerIcon v-if="loadingApps || refreshingApps" size="sm" />
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M20 11a8 8 0 0 0-14.9-3.9L4 9" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M4 5v4h4M4 13a8 8 0 0 0 14.9 3.9L20 15" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M20 19v-4h-4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
       <div class="tabs">
         <button :class="{ active: scope === 'third' }" @click="switchScope('third')">第三方</button>
         <button :class="{ active: scope === 'system' }" @click="switchScope('system')">系统</button>
@@ -642,9 +859,11 @@ watch(state, async (next, prev) => {
           <img
             :src="metas[pkg]?.icon || FALLBACK_ICON"
             class="app-icon"
-            :class="{ pending: !metas[pkg] }"
+            :class="{ pending: iconStates[pkg] === 'loading' }"
             alt=""
             loading="lazy"
+            :title="iconStates[pkg] === 'failed' ? '图标读取失败，点击重试' : undefined"
+            @click="onIconClick($event, pkg)"
           />
           <div class="app-text">
             <div class="app-name">{{ metas[pkg]?.label || pkg }}</div>
@@ -669,8 +888,8 @@ watch(state, async (next, prev) => {
     :pkg="sheetPkg"
     :meta="metas[sheetPkg]"
     :is-system="scope === 'system'"
-    @close="sheetPkg = ''"
-    @changed="(message) => notify(message)"
+    @close="closeSheet"
+    @changed="onAppChanged"
   />
 
   <div v-if="toast" class="toast">{{ toast }}</div>

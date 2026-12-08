@@ -33,12 +33,16 @@ afterEach(() => {
 })
 
 describe('说明文字跑马灯', () => {
-  it('一行放得下时不动，放不下时无缝循环且两段文字之间留间隔', () => {
+  it('一行放得下时不动，放不下时无缝循环且两段文字之间留间隔', async () => {
     const short = setup(0)
+    await nextTick()
     expect(short.animate).not.toHaveBeenCalled()
-    expect(short.wrapper.findAll('.tip-text')).toHaveLength(2)
+    // 一行放得下时只渲染一份，别在末尾露出重复文字
+    expect(short.wrapper.findAll('.tip-text')).toHaveLength(1)
 
     const long = setup(60)
+    await nextTick()
+    expect(long.wrapper.findAll('.tip-text')).toHaveLength(2)
     expect(long.animate).toHaveBeenCalledTimes(1)
     const [frames, options] = long.animate.mock.calls[0] as unknown as [
       Array<{ transform: string; offset: number }>,
@@ -83,6 +87,26 @@ describe('说明文字跑马灯', () => {
     expect(animate).toHaveBeenCalledTimes(2)
     const frames = animate.mock.calls[1][0] as Array<{ transform: string }>
     expect(frames[frames.length - 1].transform).toBe(`translateX(-${200 + TIP_GAP_PX}px)`)
+  })
+
+  it('从长说明切到放得下的一条时，重复副本会被移除', async () => {
+    vi.useFakeTimers()
+    const { wrapper, content, animate } = setup(60)
+    await nextTick()
+    expect(wrapper.findAll('.tip-text')).toHaveLength(2)
+
+    await wrapper.setProps({ text: '短说明' })
+    await nextTick()
+    vi.advanceTimersByTime(TIP_FADE_MS)
+    await flushPromises()
+
+    Object.defineProperty(content, 'scrollWidth', { configurable: true, value: 20 })
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+
+    expect(wrapper.findAll('.tip-text')).toHaveLength(1)
+    expect(wrapper.find('.tip-text').text()).toBe('短说明')
+    expect(animate).toHaveBeenCalledTimes(2)
   })
 
   it('淡出过程中再次切换时，只显示最后一条说明', async () => {

@@ -49,6 +49,8 @@ export interface OpResult {
   ok: boolean
   message: string
   raw?: string
+  /** 授权请求已发出，正在等设备点「允许」；不算失败也不算已授权 */
+  authPending?: boolean
 }
 
 export interface ShellResult {
@@ -73,6 +75,10 @@ export interface AppMeta {
   versionName: string
   versionCode: string
   apkPath: string
+  /** 当前元数据来源；helper 不可用时回退到 APK 解析 */
+  source?: 'helper' | 'apk'
+  /** 是否直接命中持久化/会话缓存 */
+  cached?: boolean
 }
 
 export interface AppDetail {
@@ -90,6 +96,20 @@ export interface AppDetail {
 }
 
 export type AppAction = 'start' | 'stop' | 'disable' | 'enable' | 'clear' | 'uninstall'
+
+export type FileEntryType = 'dir' | 'file' | 'link' | 'other'
+
+/** `ls -la` 的一行。size 是字节数，modified 保留设备上的原始时间文本 */
+export interface FileEntry {
+  name: string
+  path: string
+  type: FileEntryType
+  permissions: string
+  size: number
+  modified: string
+  owner: string
+  group: string
+}
 
 export type RebootMode = 'system' | 'recovery' | 'bootloader'
 

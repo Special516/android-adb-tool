@@ -297,6 +297,30 @@ a {
   margin-bottom: 14px;
 }
 
+.installed-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.installed-title h2 {
+  margin: 0;
+}
+
+.installed-title .icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+}
+
+.installed-title .icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
 .alert {
   margin: 0;
   padding: 10px 14px;
@@ -729,6 +753,26 @@ input:focus {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
 
+/* 等待授权的弹层要始终可点到「取消」，手机上也不做成底部抽屉 */
+.overlay.auth-overlay {
+  align-items: center;
+  padding: 24px;
+}
+
+.overlay.auth-overlay .auth-sheet {
+  max-width: 380px;
+  border-radius: 16px;
+}
+
+.auth-sheet .sheet-actions {
+  grid-template-columns: 1fr;
+}
+
+.auth-countdown {
+  margin: 0 0 18px;
+  text-align: center;
+}
+
 .loading-line {
   color: var(--muted);
   font-size: 13px;
@@ -1002,11 +1046,40 @@ input:focus {
   font-size: 12px;
 }
 
+.about-foot a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.about-foot a:hover {
+  text-decoration: underline;
+}
+
 .tool-row {
   display: flex;
   align-items: center;
   gap: 8px;
   justify-content: flex-end;
+}
+
+/* 快捷操作自成一行：标题、按钮区、说明行三段，按钮多了就自动换行 */
+.quick-tools {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  /* 第一行靠负边距抵消子元素上边距，后面的行自然留出 8px 行距 */
+  margin-top: -8px;
+  margin-bottom: 6px;
+}
+
+/* 构建期把 .tool-row 的 gap 转成了 margin-left；这里覆盖掉，避免换行后第一行缩进 */
+.quick-tools > * {
+  margin-top: 8px;
+  margin-left: 0;
+  margin-right: 8px;
+}
+
+.install-hint {
+  margin-bottom: 14px;
 }
 
 .tool {
@@ -1382,4 +1455,221 @@ input:focus {
 .connect-form input {
   min-width: 0;
   width: 100%;
+}
+
+/* ---------- 文件管理 ---------- */
+.breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 2px 0 6px;
+}
+
+.breadcrumb .crumb {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.breadcrumb .crumb.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.crumb-sep {
+  color: var(--line);
+  margin: 0 2px;
+}
+
+.path-line {
+  color: var(--muted);
+  margin: 0 0 14px;
+  word-break: break-all;
+}
+
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.file-row:last-child {
+  border-bottom: none;
+}
+
+.file-type {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 0;
+}
+
+.file-type.dir {
+  color: #9ecbff;
+  border-color: rgba(76, 141, 255, 0.32);
+}
+
+.file-type.link {
+  color: var(--warn);
+  border-color: rgba(240, 165, 58, 0.3);
+}
+
+.file-text {
+  min-width: 0;
+}
+
+.file-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-actions {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.file-sheet .sheet-body {
+  padding: 20px;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 10px 12px;
+  font-size: 13px;
+}
+
+.detail-grid > span:nth-child(odd) {
+  color: var(--muted);
+}
+
+.detail-grid > span {
+  word-break: break-all;
+}
+
+.sheet-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 16px 20px 20px;
+}
+
+@media (max-width: 560px) {
+  .file-row {
+    grid-template-columns: 46px minmax(0, 1fr);
+  }
+
+  .file-actions {
+    grid-column: 1 / -1;
+    justify-content: end;
+  }
+}
+
+/* ADB 命令页 */
+.cmd-input {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  box-sizing: border-box;
+  resize: none;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.cmd-input::placeholder {
+  color: var(--muted);
+}
+
+.cmd-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.cmd-chips {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 2px 0 4px;
+}
+
+.cmd-chips > * {
+  margin-top: 8px;
+  margin-left: 0;
+  margin-right: 8px;
+}
+
+.cmd-chip {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.cmd-chip:hover {
+  color: var(--text);
+}
+
+.cmd-hint {
+  margin-top: 12px;
+}
+
+.cmd-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.cmd-output {
+  max-height: 340px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.cmd-error {
+  margin-top: 10px;
+  color: #ffb4ae;
 }

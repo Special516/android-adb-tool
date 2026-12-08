@@ -116,11 +116,13 @@ export async function listPackages(transport: AdbTransport, scope: AppScope): Pr
 export async function getApkPath(transport: AdbTransport, pkg: string): Promise<string> {
   assertPackageName(pkg)
   const outcome = await transport.shell(`pm path ${pkg}`)
-  const line = outcome.stdout
+  const paths = outcome.stdout
     .split('\n')
     .map((item) => item.trim())
-    .find((item) => item.startsWith('package:'))
-  return line ? line.slice('package:'.length) : ''
+    .filter((item) => item.startsWith('package:'))
+    .map((item) => item.slice('package:'.length))
+  // 系统不保证 base.apk 排在第一行；没有 base.apk 的老式单包应用才取第一行
+  return paths.find((item) => item.endsWith('/base.apk')) ?? paths[0] ?? ''
 }
 
 /** 在设备上直接把 APK 里的某个文件抽成二进制流的命令。用设备自带的 unzip，不用把整个 APK 拉回来 */

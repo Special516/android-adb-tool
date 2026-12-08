@@ -13,6 +13,8 @@ const track = ref<HTMLElement | null>(null)
 const content = ref<HTMLElement | null>(null)
 const display = ref(props.text)
 const fading = ref(false)
+// 只有一行放不下、真的要滚动时才渲染第二份文字，短说明不该在后面露出重复内容
+const scrolling = ref(false)
 
 let marquee: Animation | undefined
 let resizeObserver: ResizeObserver | undefined
@@ -34,13 +36,19 @@ function measure() {
   const box = viewport.value
   const text = content.value
   const rail = track.value
-  if (!box || !text || !rail) return
+  if (!box || !text || !rail) {
+    scrolling.value = false
+    return
+  }
 
   const plan = tipMarquee(text.scrollWidth, box.clientWidth, TIP_GAP_PX)
-  if (!plan) return
   // 没有 animate 的老 WebView 就只显示前半段，至少不会撑高卡片
-  if (typeof rail.animate !== 'function' || reduceMotion()) return
+  if (!plan || typeof rail.animate !== 'function' || reduceMotion()) {
+    scrolling.value = false
+    return
+  }
 
+  scrolling.value = true
   marquee = rail.animate(
     [
       { transform: 'translateX(0px)', offset: 0 },
@@ -105,7 +113,7 @@ onBeforeUnmount(() => {
   <span ref="viewport" class="tip-viewport" :class="{ 'is-fading': fading }">
     <span ref="track" class="tip-track">
       <span ref="content" class="tip-text">{{ display }}</span>
-      <span class="tip-text tip-copy" aria-hidden="true">{{ display }}</span>
+      <span v-if="scrolling" class="tip-text tip-copy" aria-hidden="true">{{ display }}</span>
     </span>
   </span>
 </template>

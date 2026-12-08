@@ -431,15 +431,19 @@ describe('界面冒烟测试', () => {
     expect(dialog.exists()).toBe(true)
     expect(dialog.text()).toContain('重启到 Recovery？')
     expect(rebootCalls.length).toBe(rebootCallsBefore)
-    // 弹窗打开时，底下的页面不能跟着手指滚
-    expect(document.body.style.overflow).toBe('hidden')
+    // 弹窗打开时，底下的页面不能跟着手指滚（不改 overflow，免得 WebView 把背景弹回顶部）
+    const blocked = new Event('touchmove', { bubbles: true, cancelable: true })
+    document.body.dispatchEvent(blocked)
+    expect(blocked.defaultPrevented).toBe(true)
 
     // 取消：关掉弹窗，不重启
     await wrapper.find('[data-action="confirm-cancel"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('.confirm').exists()).toBe(false)
     expect(rebootCalls.length).toBe(rebootCallsBefore)
-    expect(document.body.style.overflow).toBe('')
+    const released = new Event('touchmove', { bubbles: true, cancelable: true })
+    document.body.dispatchEvent(released)
+    expect(released.defaultPrevented).toBe(false)
 
     // 再来一次并确认
     await wrapper.find('[data-action="reboot"]').trigger('click')
@@ -598,6 +602,12 @@ describe('界面冒烟测试', () => {
     expect(icons.length).toBe(2)
     expect(icons[0].attributes('src')).toContain('base64')
     expect(icons[1].attributes('src')).toContain('data:image/svg+xml')
+
+    // 点正常的图标和点名称一样打开详情弹窗
+    await icons[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.overlay').exists()).toBe(true)
+    expect(wrapper.find('.overlay').text()).toContain('com.tencent.mm')
   })
 
   it('在手机上点授权后，顶部状态自动从「未授权」变成「在线」', async () => {

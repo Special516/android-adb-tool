@@ -81,6 +81,29 @@ describe('flex gap 构建期回退', () => {
     })
   })
 
+  it('换行的按钮区用外边距撑出行距，不受 flex gap 回退影响', async () => {
+    const source = readFileSync('src/style.css', 'utf8')
+    const { css } = await applyFlexGap(source)
+    const container = /\.quick-tools\s*\{([\s\S]*?)\}/.exec(css)?.[1] ?? ''
+    const children = /\.quick-tools > \*\s*\{([\s\S]*?)\}/.exec(css)?.[1] ?? ''
+
+    expect(container).toMatch(/flex-wrap:\s*wrap/)
+    expect(container).toMatch(/margin-top:\s*-8px/)
+    expect(children).toMatch(/margin-top:\s*8px/)
+    expect(children).toMatch(/margin-left:\s*0/)
+    expect(children).toMatch(/margin-right:\s*8px/)
+    // 覆盖规则必须排在 .tool-row 的回退规则之后，否则换行首项还是会被右移
+    expect(css.indexOf('.quick-tools > *')).toBeGreaterThan(css.indexOf('.tool-row > * + *'))
+
+    // 命令页的快捷命令也是同样的换行结构
+    const chips = /\.cmd-chips\s*\{([\s\S]*?)\}/.exec(css)?.[1] ?? ''
+    const chipItems = /\.cmd-chips > \*\s*\{([\s\S]*?)\}/.exec(css)?.[1] ?? ''
+    expect(chips).toMatch(/flex-wrap:\s*wrap/)
+    expect(chips).not.toMatch(/gap\s*:/)
+    expect(chipItems).toMatch(/margin-top:\s*8px/)
+    expect(chipItems).toMatch(/margin-left:\s*0/)
+  })
+
   it('已知 Chrome 83 不支持的写法没有回流到样式表', () => {
     const source = readFileSync('src/style.css', 'utf8')
     // inset 简写是 Chrome 87 才有的

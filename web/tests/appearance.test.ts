@@ -36,6 +36,23 @@ describe('顶部导航与原生状态栏', () => {
   })
 })
 
+describe('ADB 命令页输入框', () => {
+  const input = /\.cmd-input\s*\{([\s\S]*?)\}/.exec(css)?.[1] ?? ''
+
+  it('渲染成代码输入框，且不允许手动拖动调整大小', () => {
+    expect(input).toMatch(/resize:\s*none/)
+    expect(input).toMatch(/background:\s*var\(--bg\)/)
+    expect(input).toMatch(/border:\s*1px solid var\(--line\)/)
+    expect(input).toMatch(/border-radius:\s*10px/)
+    expect(input).toMatch(/color:\s*var\(--text\)/)
+  })
+
+  it('聚焦时用主题色描边，不出现浏览器默认焦点框', () => {
+    expect(input).toMatch(/outline:\s*none/)
+    expect(css).toMatch(/\.cmd-input:focus\s*\{[\s\S]*border-color:\s*var\(--accent\)/)
+  })
+})
+
 describe('启动页', () => {
   it('启动图居中显示，不被系统按屏幕比例拉伸', () => {
     const launch = /<style name="AppTheme\.NoActionBarLaunch"[^>]*>([\s\S]*?)<\/style>/.exec(styles)?.[1] ?? ''

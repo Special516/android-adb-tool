@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import type { AppScope, RebootMode, UninstallMode } from '../shared/types'
 import * as adb from './adb'
-import { getAppMeta } from './appmeta'
+import { cleanupStaleMetaCache, clearHelperMeta, getAppMeta, getAppMetas } from './appmeta'
 import { startShotCleanup } from './cleanup'
 import { humanize } from '../shared/errors'
 import { readPngSize, timestampName } from '../shared/png'
@@ -72,6 +72,23 @@ app.get(
   }),
 )
 
+app.get(
+  '/api/devices/scan',
+  wrap(async (req, res) => {
+    const port = Number(req.query.port ?? 5555)
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      res.status(400).json({ ok: false, message: '端口号不合法' })
+      return
+    }
+    const timeoutMs = req.query.timeout === undefined ? undefined : Number(req.query.timeout)
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 50 || timeoutMs > 5000)) {
+      res.status(400).json({ ok: false, message: '探测超时不合法' })
+      return
+    }
+    res.json({ hosts: await adb.scanLan(port, timeoutMs) })
+  }),
+)
+
 app.post(
   '/api/devices/connect',
   wrap(async (req, res) => {
@@ -85,7 +102,30 @@ app.post(
       res.status(400).json({ ok: false, message: '端口号不合法' })
       return
     }
-    res.json(await adb.connect(host, portNumber))
+    const waitAuthMs = req.body?.waitAuthMs === undefined ? undefined : Number(req.body.waitAuthMs)
+    if (waitAuthMs !== undefined && (!Number.isFinite(waitAuthMs) || waitAuthMs < 0)) {
+      res.status(400).json({ ok: false, message: '授权等待时间不合法' })
+      return
+    }
+    res.json(await adb.connect(host, portNumber, waitAuthMs))
+  }),
+)
+
+app.post(
+  '/api/devices/pair',
+  wrap(async (req, res) => {
+    const host = String(req.body?.host ?? '').trim()
+    const portNumber = Number(req.body?.port ?? 0)
+    const code = String(req.body?.code ?? '').trim()
+    if (!host || !Number.isInteger(portNumber) || portNumber <= 0 || portNumber > 65535) {
+      res.status(400).json({ ok: false, message: '配对地址不合法' })
+      return
+    }
+    if (!/^\d{6,}$/.test(code)) {
+      res.status(400).json({ ok: false, message: '配对码一般是 6 位数字' })
+      return
+    }
+    res.json(await adb.pair(host, portNumber, code))
   }),
 )
 
@@ -138,6 +178,7 @@ app.get(
   '/api/devices/:serial/apps',
   wrap(async (req, res) => {
     const scope = (req.query.scope as AppScope) ?? 'third'
+    clearHelperMeta(req.params.serial)
     const packages = await adb.listPackages(req.params.serial, scope)
     res.json({ packages })
   }),
@@ -211,6 +252,15 @@ app.get(
   wrap(async (req, res) => {
     const force = req.query.force === '1'
     res.json(await getAppMeta(req.params.serial, req.params.pkg, force))
+  }),
+)
+
+app.post(
+  '/api/devices/:serial/apps/meta',
+  wrap(async (req, res) => {
+    const packages = Array.isArray(req.body?.packages) ? req.body.packages.map(String).filter(Boolean) : []
+    const force = req.body?.force === true
+    res.json({ metas: await getAppMetas(req.params.serial, packages, force) })
   }),
 )
 
@@ -345,6 +395,11 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 })
 
 const version = await adb.getEnvVersion()
+const metaCleanupTimer = setInterval(() => {
+  void cleanupStaleMetaCache(async (serial) => adb.listPackages(serial, 'all'))
+}, 10 * 60_000)
+metaCleanupTimer.unref?.()
+void cleanupStaleMetaCache(async (serial) => adb.listPackages(serial, 'all'))
 console.log('')
 console.log('  ADB 工具箱 · 服务已启动')
 console.log(`  地址      http://127.0.0.1:${port}`)
