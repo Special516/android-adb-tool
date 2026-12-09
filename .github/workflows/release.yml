@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 默认 GITHUB_TOKEN 为只读，创建 Release 需要 contents 写权限
+    permissions:
+      contents: write
 
     steps:
       - name: 检出代码
@@ -51,7 +54,6 @@ jobs:
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
           cat > local.properties << EOF
-          sdk.dir=\$ANDROID_HOME
           storeFile=release.keystore
           storePassword=${{ secrets.KEYSTORE_PASSWORD }}
           keyAlias=${{ secrets.KEY_ALIAS }}
@@ -87,7 +89,7 @@ jobs:
           path: android-adb-tool-v*.apk
 
       - name: 创建 Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: android-adb-tool-v*.apk
           body: |
